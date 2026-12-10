@@ -12,6 +12,34 @@ With a Rust toolchain installed:
 cargo install --path .
 ```
 
+## Obsidian plugin
+
+The repository includes an Obsidian plugin that removes artificial hard
+wrapping from Markdown. Build and install it into a vault with:
+
+```console
+./install-plugin.sh /path/to/your/vault
+```
+
+or, with make:
+
+```console
+make install-plugin VAULT=/path/to/your/vault
+```
+
+The script builds the WebAssembly formatter module, bundles the plugin, and
+copies it into the vault's `.obsidian/plugins/wide-md` directory. After
+installing, enable the plugin in the vault's community plugin settings and
+reload Obsidian.
+
+The plugin offers two ways to see unwrapped Markdown:
+
+- A "Toggle wide-md preview" command opens a dedicated preview view that
+  always fills the viewport width.
+- A "Format Reading mode with wide-md" setting runs the formatter on note
+  source before Obsidian renders it in Reading mode. Source mode and Live
+  Preview are left untouched.
+
 ## Usage
 
 With no path arguments, `wide-md` retains its original filter behavior:
