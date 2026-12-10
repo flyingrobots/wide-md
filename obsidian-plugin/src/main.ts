@@ -1,7 +1,55 @@
-import { Editor, ItemView, MarkdownView, MarkdownRenderer, Plugin, WorkspaceLeaf } from "obsidian";
+import {
+  Editor,
+  ItemView,
+  MarkdownView,
+  MarkdownRenderer,
+  Plugin,
+  PluginSettingTab,
+  Setting,
+  WorkspaceLeaf,
+} from "obsidian";
 import { formatMarkdown } from "./wasm";
 
 const VIEW_TYPE = "wide-md-preview";
+
+interface WideMdSettings {
+  readingModeEnabled: boolean;
+}
+
+const DEFAULT_SETTINGS: WideMdSettings = {
+  readingModeEnabled: true,
+};
+
+// The previewMode sub-view exposes a private `set(data, clear)` method that
+// feeds the raw source into the reading-mode renderer. We wrap it once per
+// MarkdownView so Reading mode renders wide-md-formatted source. This is a
+// private API and may break across Obsidian versions.
+const patchedViews = new WeakMap<object, (data: string, clear: boolean) => void>();
+
+function patchReadingMode(view: MarkdownView, enabled: boolean): void {
+  const previewMode = (view as any).previewMode;
+  if (!previewMode || typeof previewMode.set !== "function") {
+    return;
+  }
+  const existing = patchedViews.get(view);
+  if (existing) {
+    if (!enabled) {
+      previewMode.set = existing;
+      patchedViews.delete(view);
+    }
+    return;
+  }
+  const originalSet = previewMode.set.bind(previewMode);
+  patchedViews.set(view, originalSet);
+  if (enabled) {
+    previewMode.set = (data: string, clear: boolean) => {
+      void formatMarkdown(data, 0).then(
+        (formatted) => originalSet(formatted, clear),
+        () => originalSet(data, clear)
+      );
+    };
+  }
+}
 
 function stripFrontmatter(source: string): string {
   if (!source.startsWith("---\n")) {
@@ -15,7 +63,11 @@ function stripFrontmatter(source: string): string {
 }
 
 export default class WideMdPlugin extends Plugin {
+  settings: WideMdSettings = { ...DEFAULT_SETTINGS };
+
   async onload() {
+    await this.loadSettings();
+
     this.registerView(
       VIEW_TYPE,
       (leaf: WorkspaceLeaf) => new WideMdPreviewView(leaf)
@@ -37,12 +89,41 @@ export default class WideMdPlugin extends Plugin {
       },
     });
 
-    this.addRibbonIcon("text-cursor", "Format note with wide-md", () => {
-      const view = this.app.workspace.getActiveViewOfType(MarkdownView);
-      if (view) {
-        void this.formatEditor(view.editor);
-      }
+    this.addCommand({
+      id: "toggle-wide-md-reading-mode",
+      name: "Toggle wide-md in Reading mode",
+      callback: () => {
+        void this.toggleReadingMode();
+      },
     });
+
+    this.addSettingTab(new WideMdSettingTab(this.app, this));
+
+    // Patch any markdown views that are already open, and patch new ones as
+    // they open so Reading mode renders wide-md-formatted source.
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView) {
+        patchReadingMode(view, this.settings.readingModeEnabled);
+      }
+    }
+    this.registerEvent(
+      this.app.workspace.on("file-open", (file) => {
+        const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+        if (view) {
+          patchReadingMode(view, this.settings.readingModeEnabled);
+        }
+      })
+    );
+  }
+
+  async loadSettings(): Promise<void> {
+    const data = (await this.loadData()) as Partial<WideMdSettings> | null;
+    this.settings = { ...DEFAULT_SETTINGS, ...(data ?? {}) };
+  }
+
+  async saveSettings(): Promise<void> {
+    await this.saveData(this.settings);
   }
 
   private async formatEditor(editor: Editor): Promise<void> {
@@ -62,6 +143,57 @@ export default class WideMdPlugin extends Plugin {
     await leaf.setViewState({ type: VIEW_TYPE, active: true });
     workspace.revealLeaf(leaf);
   }
+
+  private async toggleReadingMode(): Promise<void> {
+    this.settings.readingModeEnabled = !this.settings.readingModeEnabled;
+    await this.saveSettings();
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof MarkdownView) {
+        patchReadingMode(view, this.settings.readingModeEnabled);
+        // Force the currently open view to re-render so the toggle takes
+        // effect immediately, even in Reader mode.
+        const data = view.getViewData();
+        view.setViewData(data, false);
+      }
+    }
+  }
+}
+
+class WideMdSettingTab extends PluginSettingTab {
+  private plugin: WideMdPlugin;
+
+  constructor(app: import("obsidian").App, plugin: WideMdPlugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+
+  display(): void {
+    const { containerEl } = this;
+    containerEl.empty();
+
+    new Setting(containerEl)
+      .setName("Format Reading mode with wide-md")
+      .setDesc(
+        "Run the wide-md formatter on note source before Obsidian renders it in Reading mode. Edit mode is never affected."
+      )
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.readingModeEnabled)
+          .onChange(async (value) => {
+            this.plugin.settings.readingModeEnabled = value;
+            await this.plugin.saveSettings();
+            for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+              const view = leaf.view;
+              if (view instanceof MarkdownView) {
+                patchReadingMode(view, value);
+                const data = view.getViewData();
+                view.setViewData(data, false);
+              }
+            }
+          })
+      );
+  }
 }
 
 class WideMdPreviewView extends ItemView {
@@ -76,16 +208,6 @@ class WideMdPreviewView extends ItemView {
     // is-readable-line-width class on it constrains the sizer width.
     this.previewEl = this.contentEl.createDiv("markdown-preview-view markdown-rendered show-properties");
     this.sizerEl = this.previewEl.createDiv("markdown-preview-sizer");
-    this.updateReadableWidth();
-    this.registerEvent(
-      this.app.vault.on("config-changed", () => this.updateReadableWidth())
-    );
-  }
-
-  private updateReadableWidth(): void {
-    // wide-md always fills the viewport width; never apply the readable
-    // line width constraint here.
-    this.previewEl.removeClass("is-readable-line-width");
   }
 
   getViewType(): string {
@@ -141,11 +263,11 @@ class WideMdPreviewView extends ItemView {
       if (view instanceof MarkdownView) {
         source = view.editor.getValue();
         sourcePath = view.file?.path ?? "";
-        console.log("wide-md: found markdown view, file:", view.file?.path, "has file:", !!view.file);
         if (view.file) {
           const cache = this.app.metadataCache.getFileCache(view.file);
-          console.log("wide-md: cache:", cache ? "exists" : "null", "frontmatter:", cache?.frontmatter);
-          frontmatter = cache?.frontmatter as Record<string, unknown> | undefined;
+          frontmatter = cache?.frontmatter as
+            | Record<string, unknown>
+            | undefined;
         }
         break;
       }
@@ -172,36 +294,4 @@ class WideMdPreviewView extends ItemView {
       row.createEl("td", { text: String(value ?? ""), cls: "metadata-value" });
     }
   }
-}
-// Load the preview CSS
-function loadPreviewCSS(): void {
-  const css = `
-.wide-md-preview {
-  padding: var(--size-4-8);
-  max-width: var(--file-line-width);
-  margin: 0 auto;
-}
-
-.wide-md-preview pre {
-  background: var(--code-background);
-  border-radius: var(--radius-s);
-  padding: var(--size-4-3);
-  overflow-x: auto;
-}
-
-.wide-md-preview code {
-  background: var(--code-background);
-  border-radius: var(--radius-s);
-  padding: 0.1em 0.3em;
-}
-
-.wide-md-preview blockquote {
-  border-left: 2px solid var(--quote-border);
-  padding-left: var(--size-4-3);
-  margin-left: 0;
-}
-`;
-  const style = document.createElement("style");
-  style.textContent = css;
-  document.head.appendChild(style);
 }
