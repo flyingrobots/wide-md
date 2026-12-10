@@ -1,0 +1,17 @@
+[package]
+name = "wide-md-wasm"
+version = "0.1.0"
+edition = "2024"
+description = "WebAssembly bindings for the wide-md Markdown formatter"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wide-md = { path = "..", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = true

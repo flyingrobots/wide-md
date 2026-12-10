@@ -1,5 +1,6 @@
 //! Markdown-aware removal of soft line breaks.
 
+#[cfg(feature = "cli")]
 pub mod cli;
 
 use std::borrow::Cow;

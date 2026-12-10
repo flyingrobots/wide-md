@@ -1,0 +1,10 @@
+{
+  "id": "wide-md",
+  "name": "wide-md",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "Removes artificial hard wrapping from Markdown, displayed via wide-md WASM.",
+  "author": "James Ross",
+  "authorUrl": "https://github.com/flyingrobots",
+  "isDesktopOnly": false
+}
