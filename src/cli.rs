@@ -38,7 +38,7 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["check", "stdout"])]
     diff: bool,
 
-    /// Format one file to stdout without modifying it
+    /// Format one .md file to stdout without modifying it; use - for stdin
     #[arg(
         long,
         value_name = "FILE",
@@ -59,7 +59,7 @@ pub struct Cli {
     #[arg(long, value_name = "N", value_parser = parse_positive)]
     jobs: Option<NonZeroUsize>,
 
-    /// Markdown files and directories; use - for explicit stdin; MDX is unsupported
+    /// .md files and directories; use - for explicit stdin
     #[arg(value_name = "PATH", value_hint = ValueHint::AnyPath)]
     paths: Vec<PathBuf>,
 }
@@ -283,11 +283,8 @@ fn run_stdin(width: Option<NonZeroUsize>) -> Result<i32, Failure> {
 
 fn run_stdout_file(path: &Path, width: Option<NonZeroUsize>) -> Result<i32, Failure> {
     ensure_regular_file(path)?;
-    if is_mdx(path) {
-        return Err(Failure::message(format!(
-            "{}: {UNSUPPORTED_MDX}",
-            path.display()
-        )));
+    if let Some(message) = explicit_file_error(path) {
+        return Err(Failure::message(format!("{}: {message}", path.display())));
     }
     let input = fs::read_to_string(path).map_err(|error| {
         Failure::message(format!(
@@ -425,6 +422,8 @@ fn discover_files(
 ) -> Discovery {
     let mut files = BTreeSet::new();
     let mut failures = Vec::new();
+    let mut refused = BTreeSet::new();
+    let mut unresolved_refusal = false;
 
     for root in roots {
         let root = normalize_absolute(root, current_dir);
@@ -446,7 +445,24 @@ fn discover_files(
                 message: "refusing to follow symlink".to_owned(),
             });
         } else if metadata.is_file() {
-            files.insert(root);
+            if let Some(message) = explicit_file_error(&root) {
+                let message = match root.canonicalize() {
+                    Ok(path) => {
+                        refused.insert(path);
+                        message.to_owned()
+                    }
+                    Err(error) => {
+                        unresolved_refusal = true;
+                        format!("{message}; cannot identify the refused file: {error}")
+                    }
+                };
+                failures.push(ReportedFailure {
+                    path: display_root,
+                    message,
+                });
+            } else {
+                files.insert(root);
+            }
         } else if metadata.is_dir() {
             discover_directory(
                 &root,
@@ -464,6 +480,22 @@ fn discover_files(
         }
     }
 
+    // An include glob may also have discovered a file that was explicitly refused.
+    // Compare canonical paths, not spelling (for example, on case-insensitive filesystems).
+    if unresolved_refusal {
+        files.clear();
+    } else if !refused.is_empty() {
+        files.retain(|path| match path.canonicalize() {
+            Ok(path) => !refused.contains(&path),
+            Err(error) => {
+                failures.push(ReportedFailure {
+                    path: display_path(path, current_dir),
+                    message: format!("cannot compare with refused files: {error}"),
+                });
+                false
+            }
+        });
+    }
     Discovery {
         files: files.into_iter().collect(),
         failures,
@@ -513,11 +545,23 @@ fn discover_directory(
 }
 
 fn is_default_markdown(path: &Path) -> bool {
+    has_extension(path, "md") || has_extension(path, "markdown")
+}
+
+fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(OsStr::to_str)
-        .is_some_and(|extension| {
-            extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown")
-        })
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+}
+
+fn explicit_file_error(path: &Path) -> Option<&'static str> {
+    if is_mdx(path) {
+        Some(UNSUPPORTED_MDX)
+    } else if !has_extension(path, "md") {
+        Some("explicit files must have a .md extension")
+    } else {
+        None
+    }
 }
 
 const UNSUPPORTED_MDX: &str = "MDX is not supported safely; use a dialect-aware formatter";
@@ -526,10 +570,7 @@ fn is_mdx(path: &Path) -> bool {
     path.file_name()
         .and_then(OsStr::to_str)
         .is_some_and(|file_name| file_name.eq_ignore_ascii_case(".mdx"))
-        || path
-            .extension()
-            .and_then(OsStr::to_str)
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("mdx"))
+        || has_extension(path, "mdx")
 }
 
 fn normalize_absolute(path: &Path, current_dir: &Path) -> PathBuf {

@@ -84,6 +84,96 @@ fn preserves_utf8_bom_and_front_matter_while_formatting_prose() {
 }
 
 #[test]
+fn refuses_explicit_non_md_inputs_in_every_file_mode() {
+    let directory = TempDir::new().expect("temporary directory should be created");
+    let input = "message = (\r\n    \"a\"\r\n    \"b\"\r\n)\r\n";
+
+    for name in ["sample.py", "sample.markdown", "sample"] {
+        let path = directory.path().join(name);
+        for flags in [
+            &[][..],
+            &["--check"][..],
+            &["--diff"][..],
+            &["--stdout"][..],
+        ] {
+            write(&path, input);
+            let args = flags.iter().copied().chain([name]).collect::<Vec<_>>();
+            let output = run(directory.path(), &args, None);
+
+            assert_eq!(output.status.code(), Some(2), "{args:?}");
+            assert!(output.stdout.is_empty(), "{args:?}");
+            let error = text(&output.stderr);
+            assert!(
+                error.contains(name) && error.contains(".md extension"),
+                "{error}"
+            );
+            assert_eq!(fs::read(&path).unwrap(), input.as_bytes(), "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn explicit_refusal_takes_precedence_over_directory_include() {
+    let directory = TempDir::new().expect("temporary directory should be created");
+    let input = "Do not\nchange.\n";
+    let path = directory.path().join("docs/sample.py");
+    write(&path, input);
+    write(
+        directory.path().join("docs/other.markdown"),
+        "Format\nthis.\n",
+    );
+
+    let output = run(
+        directory.path(),
+        &["--include=*.py", "docs", "docs/sample.py"],
+        None,
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(fs::read(&path).unwrap(), input.as_bytes());
+    assert_eq!(
+        fs::read_to_string(directory.path().join("docs/other.markdown")).unwrap(),
+        "Format this.\n"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn explicit_refusal_matches_directory_entry_with_different_case() {
+    let directory = TempDir::new().expect("temporary directory should be created");
+    let input = "Do not\nchange.\n";
+    let path = directory.path().join("docs/sample.py");
+    write(&path, input);
+    if !directory.path().join("docs/SAMPLE.PY").exists() {
+        return; // The temporary directory is on a case-sensitive filesystem.
+    }
+
+    let output = run(
+        directory.path(),
+        &["--include=*.py", "docs", "docs/SAMPLE.PY"],
+        None,
+    );
+
+    assert_eq!(output.status.code(), Some(2));
+    assert!(text(&output.stderr).contains(".md extension"));
+    assert_eq!(fs::read(&path).unwrap(), input.as_bytes());
+}
+
+#[test]
+fn accepts_explicit_md_with_uppercase_extension() {
+    let directory = TempDir::new().expect("temporary directory should be created");
+    let path = directory.path().join("README.MD");
+    let input = "One narrow\nparagraph.\n";
+    write(&path, input);
+
+    let output = run(directory.path(), &["--stdout", "README.MD"], None);
+
+    assert!(output.status.success());
+    assert_eq!(text(&output.stdout), "One narrow paragraph.\n");
+    assert_eq!(fs::read(&path).unwrap(), input.as_bytes());
+}
+
+#[test]
 fn refuses_mdx_files_without_changing_them() {
     let directory = TempDir::new().expect("temporary directory should be created");
     let path = directory.path().join("component.mdx");

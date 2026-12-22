@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Safety
+
+- Refuse explicitly named files without a `.md` extension in write, check, diff, and stdout modes. Stdin and directory discovery behavior is unchanged.
+
 ## [0.1.0] - 2026-08-23
 
 Initial public release.

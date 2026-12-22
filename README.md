@@ -46,7 +46,7 @@ Use `--no-ignore` to include hidden and ignored files while still excluding `.gi
 wide-md --no-ignore docs/
 ```
 
-Explicit file arguments are processed regardless of their extension or ignore status, except that `.mdx` files are refused because MDX is not supported safely.
+Explicit file arguments must have a `.md` extension (case-insensitive). Other explicit files are left unchanged and cause exit status 2. Explicit `.md` files are still processed regardless of ignore status. Directories keep the discovery rules above, including `.markdown` and `--include`; a file refused as an explicit argument is not processed again through discovery.
 
 ## Input boundary
 
@@ -88,7 +88,7 @@ Preview unified diffs without changing files:
 wide-md --diff README.md docs/
 ```
 
-Format one file to stdout without changing it:
+Format one `.md` file to stdout without changing it:
 
 ```console
 wide-md --stdout README.md
